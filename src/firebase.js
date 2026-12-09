@@ -1,6 +1,11 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
-import { getFirestore } from "firebase/firestore";
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager
+} from "firebase/firestore";
 
 const firebaseConfig = {
   apiKey: process.env.REACT_APP_FIREBASE_API_KEY,
@@ -18,6 +23,26 @@ export const isFirebaseConfigured = Boolean(
     firebaseConfig.appId
 );
 
+function createFirestoreInstance(firebaseApp) {
+  try {
+    const canUseIndexedDb =
+      typeof window !== "undefined" && typeof window.indexedDB !== "undefined";
+
+    return initializeFirestore(firebaseApp, {
+      experimentalAutoDetectLongPolling: true,
+      ...(canUseIndexedDb
+        ? {
+            localCache: persistentLocalCache({
+              tabManager: persistentMultipleTabManager()
+            })
+          }
+        : {})
+    });
+  } catch {
+    return getFirestore(firebaseApp);
+  }
+}
+
 let app = null;
 let auth = null;
 let db = null;
@@ -25,7 +50,7 @@ let db = null;
 if (isFirebaseConfigured) {
   app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
   auth = getAuth(app);
-  db = getFirestore(app);
+  db = createFirestoreInstance(app);
 }
 
 export { app, auth, db };

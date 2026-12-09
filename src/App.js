@@ -24,11 +24,12 @@ import "./App.css";
 
 function WorkspaceApp() {
   const { currentUser, logout } = useAuth();
-  const { profile } = useProfile();
+  const { profile, retryProfile } = useProfile();
   const {
     progress,
     progressLoading,
     progressError,
+    retryProgress,
     toggleLessonComplete,
     recordLastVisitedLesson,
     saveQuizResult,
@@ -215,8 +216,18 @@ function WorkspaceApp() {
           onLogout={handleLogout}
         />
         {progressError && (
-          <div className="feedback-banner error" role="alert">
-            {progressError}
+          <div className="feedback-banner error banner-with-action" role="alert">
+            <span>{progressError}</span>
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={() => {
+                retryProgress();
+                retryProfile();
+              }}
+            >
+              Retry
+            </button>
           </div>
         )}
         <div className="page-transition" key={activePage}>

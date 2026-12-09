@@ -1,6 +1,11 @@
-import { doc, getDoc, serverTimestamp, writeBatch } from "firebase/firestore";
+import { doc, serverTimestamp, writeBatch } from "firebase/firestore";
 import { db } from "../firebase";
 import pythonTopics from "../data/pythonTopics";
+import {
+  assertActiveUserUid,
+  safeGetDoc,
+  safeWriteOp
+} from "./firestoreHelpers";
 
 const ALL_LESSON_IDS = pythonTopics.flatMap((topic) =>
   topic.lessons.map((lesson) => lesson.id)
@@ -114,9 +119,7 @@ function getProgressRefs(uid) {
 }
 
 export async function saveUserProgress(uid, email, progressInput) {
-  if (!uid) {
-    throw new Error("Cannot save progress without an authenticated user UID.");
-  }
+  assertActiveUserUid(uid);
 
   const normalized = normalizeProgressState({
     ...progressInput,
@@ -127,55 +130,58 @@ export async function saveUserProgress(uid, email, progressInput) {
     return normalized;
   }
 
-  const { userRef, lessonsRef, quizzesRef, tasksRef, summaryRef } =
-    getProgressRefs(uid);
-  const batch = writeBatch(db);
+  await safeWriteOp(async () => {
+    const { userRef, lessonsRef, quizzesRef, tasksRef, summaryRef } =
+      getProgressRefs(uid);
+    const batch = writeBatch(db);
 
-  batch.set(
-    userRef,
-    {
+    batch.set(
+      userRef,
+      {
+        uid,
+        email: email || "",
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+
+    batch.set(lessonsRef, {
+      completedLessonIds: normalized.completedLessonIds,
+      incompleteLessonIds: normalized.incompleteLessonIds,
+      lastVisitedLesson: normalized.lastVisitedLesson,
+      updatedAt: serverTimestamp()
+    });
+
+    batch.set(quizzesRef, {
+      completedQuizIds: normalized.completedQuizIds,
+      quizResults: normalized.quizResults,
+      updatedAt: serverTimestamp()
+    });
+
+    batch.set(tasksRef, {
+      completedTaskIds: normalized.completedTaskIds,
+      solvedDebugIds: normalized.solvedDebugIds,
+      updatedAt: serverTimestamp()
+    });
+
+    batch.set(summaryRef, {
       uid,
       email: email || "",
+      progressPercentage: normalized.progressPercentage,
+      lessonProgressPercentage: normalized.lessonProgressPercentage,
+      completedLessonsCount: normalized.completedLessonIds.length,
+      incompleteLessonsCount: normalized.incompleteLessonIds.length,
+      completedQuizzesCount: normalized.completedQuizIds.length,
+      completedTasksCount: normalized.completedTaskIds.length,
+      solvedDebugsCount: normalized.solvedDebugIds.length,
+      lastVisitedLesson: normalized.lastVisitedLesson,
+      lastUpdatedDate: normalized.lastUpdatedDate,
       updatedAt: serverTimestamp()
-    },
-    { merge: true }
-  );
+    });
 
-  batch.set(lessonsRef, {
-    completedLessonIds: normalized.completedLessonIds,
-    incompleteLessonIds: normalized.incompleteLessonIds,
-    lastVisitedLesson: normalized.lastVisitedLesson,
-    updatedAt: serverTimestamp()
+    await batch.commit();
   });
 
-  batch.set(quizzesRef, {
-    completedQuizIds: normalized.completedQuizIds,
-    quizResults: normalized.quizResults,
-    updatedAt: serverTimestamp()
-  });
-
-  batch.set(tasksRef, {
-    completedTaskIds: normalized.completedTaskIds,
-    solvedDebugIds: normalized.solvedDebugIds,
-    updatedAt: serverTimestamp()
-  });
-
-  batch.set(summaryRef, {
-    uid,
-    email: email || "",
-    progressPercentage: normalized.progressPercentage,
-    lessonProgressPercentage: normalized.lessonProgressPercentage,
-    completedLessonsCount: normalized.completedLessonIds.length,
-    incompleteLessonsCount: normalized.incompleteLessonIds.length,
-    completedQuizzesCount: normalized.completedQuizIds.length,
-    completedTasksCount: normalized.completedTaskIds.length,
-    solvedDebugsCount: normalized.solvedDebugIds.length,
-    lastVisitedLesson: normalized.lastVisitedLesson,
-    lastUpdatedDate: normalized.lastUpdatedDate,
-    updatedAt: serverTimestamp()
-  });
-
-  await batch.commit();
   return normalized;
 }
 
@@ -184,6 +190,8 @@ export async function loadOrInitializeUserProgress(uid, email) {
     return buildEmptyProgress();
   }
 
+  assertActiveUserUid(uid);
+
   if (!db) {
     return buildEmptyProgress();
   }
@@ -191,10 +199,10 @@ export async function loadOrInitializeUserProgress(uid, email) {
   const { lessonsRef, quizzesRef, tasksRef, summaryRef } = getProgressRefs(uid);
 
   const [lessonsSnap, quizzesSnap, tasksSnap, summarySnap] = await Promise.all([
-    getDoc(lessonsRef),
-    getDoc(quizzesRef),
-    getDoc(tasksRef),
-    getDoc(summaryRef)
+    safeGetDoc(lessonsRef),
+    safeGetDoc(quizzesRef),
+    safeGetDoc(tasksRef),
+    safeGetDoc(summaryRef)
   ]);
 
   const lessonsData = lessonsSnap.exists() ? lessonsSnap.data() : {};

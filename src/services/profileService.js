@@ -1,6 +1,11 @@
-import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
+import { doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { updateProfile } from "firebase/auth";
 import { auth, db } from "../firebase";
+import {
+  assertActiveUserUid,
+  safeGetDoc,
+  safeWriteOp
+} from "./firestoreHelpers";
 
 const MAX_INPUT_BYTES = 5 * 1024 * 1024;
 const AVATAR_MAX_DIMENSION = 240;
@@ -20,6 +25,8 @@ export async function loadUserProfile(user) {
     return buildEmptyProfile();
   }
 
+  assertActiveUserUid(user.uid);
+
   const baseProfile = {
     uid: user.uid,
     displayName: user.displayName || "",
@@ -33,19 +40,21 @@ export async function loadUserProfile(user) {
   }
 
   const userRef = doc(db, "users", user.uid);
-  const snap = await getDoc(userRef);
+  const snap = await safeGetDoc(userRef);
 
   if (!snap.exists()) {
-    await setDoc(
-      userRef,
-      {
-        uid: user.uid,
-        email: baseProfile.email,
-        displayName: baseProfile.displayName,
-        photoDataUrl: baseProfile.photoUrl,
-        updatedAt: serverTimestamp()
-      },
-      { merge: true }
+    await safeWriteOp(() =>
+      setDoc(
+        userRef,
+        {
+          uid: user.uid,
+          email: baseProfile.email,
+          displayName: baseProfile.displayName,
+          photoDataUrl: baseProfile.photoUrl,
+          updatedAt: serverTimestamp()
+        },
+        { merge: true }
+      )
     );
     return baseProfile;
   }
@@ -64,6 +73,7 @@ export async function saveUserDisplayName(user, displayName) {
   if (!user || !user.uid) {
     throw new Error("You must be logged in to update your profile.");
   }
+  assertActiveUserUid(user.uid);
 
   const trimmedName = String(displayName || "").trim();
   if (!trimmedName) {
@@ -80,15 +90,17 @@ export async function saveUserDisplayName(user, displayName) {
 
   if (db) {
     const userRef = doc(db, "users", user.uid);
-    await setDoc(
-      userRef,
-      {
-        uid: user.uid,
-        email: user.email || "",
-        displayName: trimmedName,
-        updatedAt: serverTimestamp()
-      },
-      { merge: true }
+    await safeWriteOp(() =>
+      setDoc(
+        userRef,
+        {
+          uid: user.uid,
+          email: user.email || "",
+          displayName: trimmedName,
+          updatedAt: serverTimestamp()
+        },
+        { merge: true }
+      )
     );
   }
 
@@ -177,18 +189,21 @@ export async function saveUserPhoto(user, photoDataUrl) {
   if (!user || !user.uid) {
     throw new Error("You must be logged in to update your profile picture.");
   }
+  assertActiveUserUid(user.uid);
 
   if (db) {
     const userRef = doc(db, "users", user.uid);
-    await setDoc(
-      userRef,
-      {
-        uid: user.uid,
-        email: user.email || "",
-        photoDataUrl: photoDataUrl || "",
-        updatedAt: serverTimestamp()
-      },
-      { merge: true }
+    await safeWriteOp(() =>
+      setDoc(
+        userRef,
+        {
+          uid: user.uid,
+          email: user.email || "",
+          photoDataUrl: photoDataUrl || "",
+          updatedAt: serverTimestamp()
+        },
+        { merge: true }
+      )
     );
   }
 

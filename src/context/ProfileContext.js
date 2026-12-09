@@ -7,6 +7,7 @@ import React, {
   useState
 } from "react";
 import { useAuth } from "./AuthContext";
+import { formatFirestoreError } from "../services/firestoreHelpers";
 import {
   buildEmptyProfile,
   compressImageFile,
@@ -23,6 +24,7 @@ export function ProfileProvider({ children }) {
   const [profileLoading, setProfileLoading] = useState(true);
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileError, setProfileError] = useState("");
+  const [reloadNonce, setReloadNonce] = useState(0);
   const activeUidRef = useRef(null);
 
   useEffect(() => {
@@ -49,6 +51,7 @@ export function ProfileProvider({ children }) {
       .then((loaded) => {
         if (cancelled || activeUidRef.current !== uid) return;
         setProfile(loaded);
+        setProfileError("");
         setProfileLoading(false);
       })
       .catch((err) => {
@@ -61,9 +64,7 @@ export function ProfileProvider({ children }) {
           updatedAt: ""
         });
         setProfileError(
-          err && err.message
-            ? err.message
-            : "Could not load your profile details."
+          formatFirestoreError(err, "Could not load your profile details.")
         );
         setProfileLoading(false);
       });
@@ -71,7 +72,11 @@ export function ProfileProvider({ children }) {
     return () => {
       cancelled = true;
     };
-  }, [currentUser, authLoading]);
+  }, [currentUser, authLoading, reloadNonce]);
+
+  const retryProfile = useCallback(() => {
+    setReloadNonce((n) => n + 1);
+  }, []);
 
   const updateDisplayName = useCallback(
     async (displayName) => {
@@ -88,8 +93,10 @@ export function ProfileProvider({ children }) {
         }
         return savedName;
       } catch (err) {
-        const message =
-          err && err.message ? err.message : "Failed to update display name.";
+        const message = formatFirestoreError(
+          err,
+          "Failed to update display name."
+        );
         setProfileError(message);
         throw new Error(message);
       } finally {
@@ -115,8 +122,10 @@ export function ProfileProvider({ children }) {
         }
         return savedUrl;
       } catch (err) {
-        const message =
-          err && err.message ? err.message : "Failed to upload profile picture.";
+        const message = formatFirestoreError(
+          err,
+          "Failed to upload profile picture."
+        );
         setProfileError(message);
         throw new Error(message);
       } finally {
@@ -139,8 +148,10 @@ export function ProfileProvider({ children }) {
         setProfile((prev) => ({ ...prev, photoUrl: "" }));
       }
     } catch (err) {
-      const message =
-        err && err.message ? err.message : "Failed to remove profile picture.";
+      const message = formatFirestoreError(
+        err,
+        "Failed to remove profile picture."
+      );
       setProfileError(message);
       throw new Error(message);
     } finally {
@@ -153,6 +164,7 @@ export function ProfileProvider({ children }) {
     profileLoading,
     profileSaving,
     profileError,
+    retryProfile,
     updateDisplayName,
     uploadProfilePicture,
     removeProfilePicture

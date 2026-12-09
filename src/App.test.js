@@ -43,6 +43,7 @@ jest.mock("firebase/firestore", () => ({
   doc: jest.fn(),
   getDoc: jest.fn(),
   setDoc: jest.fn(),
+  enableNetwork: jest.fn(),
   serverTimestamp: jest.fn(),
   writeBatch: jest.fn()
 }));
@@ -147,6 +148,7 @@ beforeEach(() => {
   });
 
   firestore.serverTimestamp.mockImplementation(() => "MOCK_SERVER_TIMESTAMP");
+  firestore.enableNetwork.mockResolvedValue();
   firestore.doc.mockImplementation((_db, ...segments) => ({
     path: segments.join("/")
   }));
@@ -254,7 +256,7 @@ test("isolates Firestore progress across multiple student accounts, persists on 
   // 10. Student B cannot access Student A's Firestore documents
   await expect(
     loadOrInitializeUserProgress(aliceUid, "alice@example.com")
-  ).rejects.toThrow(/insufficient permissions/i);
+  ).rejects.toThrow(/uid mismatch|insufficient permissions/i);
 
   // 6. Student B completes a different lesson (Module 2 lesson 1)
   fireEvent.click(screen.getByRole("button", { name: /start learning/i }));
@@ -307,10 +309,12 @@ test("isolates Firestore progress across multiple student accounts, persists on 
   expect(screen.getByText(/lessons 1\/2/i)).toBeInTheDocument();
 });
 
-test("redirects unauthenticated user from protected routes to login page", () => {
+test("redirects unauthenticated user from protected routes to login page", async () => {
   mockCurrentUser = null;
   renderAtRoute(["/"]);
-  expect(screen.getByText(/log in to your workspace/i)).toBeInTheDocument();
+  expect(
+    await screen.findByText(/log in to your workspace/i)
+  ).toBeInTheDocument();
 });
 
 test("validates registration, prevents duplicate email, and handles login errors", async () => {
@@ -599,4 +603,58 @@ test("manages independent student profiles, avatar uploads, theme persistence, a
   expect(screen.getByLabelText(/student email address/i)).toHaveValue(
     "second@example.com"
   );
+});
+
+test("handles Firestore offline errors without overwriting data and recovers on Retry", async () => {
+  const uid = "uid-default";
+  mockFirestoreStore.set(`users/${uid}/progress/lessons`, {
+    completedLessonIds: ["print-hello", "print-numbers"],
+    incompleteLessonIds: [],
+    lastVisitedLesson: null
+  });
+  mockFirestoreStore.set(`users/${uid}/progress/quizzes`, {
+    completedQuizIds: [],
+    quizResults: {}
+  });
+  mockFirestoreStore.set(`users/${uid}/progress/tasks`, {
+    completedTaskIds: [],
+    solvedDebugIds: []
+  });
+  mockFirestoreStore.set(`users/${uid}/progress/summary`, {
+    uid,
+    email: "student@example.com",
+    progressPercentage: 10
+  });
+
+  // Simulate persistent offline failure across retries
+  firestore.getDoc.mockRejectedValue(
+    Object.assign(
+      new Error("Failed to get document because the client is offline."),
+      { code: "unavailable" }
+    )
+  );
+
+  renderAtRoute(["/"]);
+  expect(
+    await screen.findByText(/cannot reach cloud firestore right now/i)
+  ).toBeInTheDocument();
+
+  // Existing student data must NOT be overwritten while offline
+  expect(
+    mockFirestoreStore.get(`users/${uid}/progress/lessons`).completedLessonIds
+  ).toEqual(["print-hello", "print-numbers"]);
+
+  // Restore online Firestore behavior and click Retry
+  firestore.getDoc.mockImplementation(async (docRef) => {
+    assertFirestoreAccess(docRef.path);
+    const stored = mockFirestoreStore.get(docRef.path);
+    return {
+      exists: () => Boolean(stored),
+      data: () => (stored ? { ...stored } : undefined)
+    };
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: /^retry$/i }));
+  expect(await screen.findByText(/^2 \/ 12$/i)).toBeInTheDocument();
+  expect(firestore.enableNetwork).toHaveBeenCalled();
 });

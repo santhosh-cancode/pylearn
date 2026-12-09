@@ -55,16 +55,24 @@ export function AuthProvider({ children }) {
       return undefined;
     }
 
-    Promise.resolve(setPersistence(auth, browserLocalPersistence)).catch(
-      () => {}
-    );
+    let isMounted = true;
+    let unsubscribe = () => {};
 
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setCurrentUser(user);
-      setAuthLoading(false);
-    });
+    Promise.resolve(setPersistence(auth, browserLocalPersistence))
+      .catch(() => {})
+      .finally(() => {
+        if (!isMounted) return;
+        unsubscribe = onAuthStateChanged(auth, (user) => {
+          if (!isMounted) return;
+          setCurrentUser(user);
+          setAuthLoading(false);
+        });
+      });
 
-    return () => unsubscribe();
+    return () => {
+      isMounted = false;
+      unsubscribe();
+    };
   }, []);
 
   const ensureConfigured = () => {

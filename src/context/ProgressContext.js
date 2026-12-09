@@ -7,6 +7,7 @@ import React, {
   useState
 } from "react";
 import { useAuth } from "./AuthContext";
+import { formatFirestoreError } from "../services/firestoreHelpers";
 import {
   buildEmptyProgress,
   loadOrInitializeUserProgress,
@@ -30,8 +31,11 @@ export function ProgressProvider({ children }) {
   const [progress, setProgress] = useState(buildEmptyProgress);
   const [progressLoading, setProgressLoading] = useState(true);
   const [progressError, setProgressError] = useState("");
+  const [hasLoadedFromFirestore, setHasLoadedFromFirestore] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const progressRef = useRef(progress);
   const activeUidRef = useRef(null);
+  const hasLoadedRef = useRef(false);
 
   useEffect(() => {
     progressRef.current = progress;
@@ -45,10 +49,12 @@ export function ProgressProvider({ children }) {
 
     if (!currentUser || !currentUser.uid) {
       activeUidRef.current = null;
+      hasLoadedRef.current = false;
       clearLegacyLocalCache();
       const empty = buildEmptyProgress();
       progressRef.current = empty;
       setProgress(empty);
+      setHasLoadedFromFirestore(false);
       setProgressError("");
       setProgressLoading(false);
       return undefined;
@@ -58,22 +64,30 @@ export function ProgressProvider({ children }) {
     const uid = currentUser.uid;
     const email = currentUser.email || "";
     activeUidRef.current = uid;
+    hasLoadedRef.current = false;
+    setHasLoadedFromFirestore(false);
     setProgressLoading(true);
     setProgressError("");
 
     loadOrInitializeUserProgress(uid, email)
       .then((loaded) => {
         if (cancelled || activeUidRef.current !== uid) return;
+        hasLoadedRef.current = true;
         progressRef.current = loaded;
         setProgress(loaded);
+        setHasLoadedFromFirestore(true);
+        setProgressError("");
         setProgressLoading(false);
       })
       .catch((err) => {
         if (cancelled || activeUidRef.current !== uid) return;
+        hasLoadedRef.current = false;
+        setHasLoadedFromFirestore(false);
         setProgressError(
-          err && err.message
-            ? err.message
-            : "Could not load your saved progress from Firestore."
+          formatFirestoreError(
+            err,
+            "Could not load your saved progress from Firestore."
+          )
         );
         setProgressLoading(false);
       });
@@ -81,11 +95,22 @@ export function ProgressProvider({ children }) {
     return () => {
       cancelled = true;
     };
-  }, [currentUser, authLoading]);
+  }, [currentUser, authLoading, reloadNonce]);
+
+  const retryProgress = useCallback(() => {
+    setReloadNonce((n) => n + 1);
+  }, []);
 
   const applyProgressUpdate = useCallback(
     (updater) => {
       if (!currentUser || !currentUser.uid) return;
+      if (!hasLoadedRef.current) {
+        setProgressError(
+          "Your saved progress is not loaded yet because Firestore was unreachable. Click Retry before saving changes."
+        );
+        return;
+      }
+
       const uid = currentUser.uid;
       const email = currentUser.email || "";
 
@@ -102,9 +127,7 @@ export function ProgressProvider({ children }) {
       saveUserProgress(uid, email, nextNormalized).catch((err) => {
         if (activeUidRef.current !== uid) return;
         setProgressError(
-          err && err.message
-            ? err.message
-            : "Failed to save progress to Firestore."
+          formatFirestoreError(err, "Failed to save progress to Firestore.")
         );
       });
     },
@@ -126,6 +149,7 @@ export function ProgressProvider({ children }) {
 
   const recordLastVisitedLesson = useCallback(
     (topicId, lessonId) => {
+      if (!hasLoadedRef.current) return;
       applyProgressUpdate((prev) => {
         if (
           prev.lastVisitedLesson &&
@@ -197,12 +221,12 @@ export function ProgressProvider({ children }) {
 
     try {
       await resetUserProgress(uid, email);
+      hasLoadedRef.current = true;
+      setHasLoadedFromFirestore(true);
     } catch (err) {
       if (activeUidRef.current !== uid) return;
       setProgressError(
-        err && err.message
-          ? err.message
-          : "Failed to reset progress in Firestore."
+        formatFirestoreError(err, "Failed to reset progress in Firestore.")
       );
     }
   }, [currentUser]);
@@ -211,6 +235,8 @@ export function ProgressProvider({ children }) {
     progress,
     progressLoading,
     progressError,
+    hasLoadedFromFirestore,
+    retryProgress,
     toggleLessonComplete,
     recordLastVisitedLesson,
     saveQuizResult,
