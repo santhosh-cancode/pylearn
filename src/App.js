@@ -6,6 +6,8 @@ import Header from "./components/Header";
 import ProtectedRoute from "./components/ProtectedRoute";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { ProgressProvider, useProgress } from "./context/ProgressContext";
+import { ProfileProvider, useProfile } from "./context/ProfileContext";
+import { ThemeProvider } from "./context/ThemeContext";
 import pythonTopics from "./data/pythonTopics";
 import Dashboard from "./pages/Dashboard";
 import Roadmap from "./pages/Roadmap";
@@ -14,6 +16,7 @@ import Quiz from "./pages/Quiz";
 import Tasks from "./pages/Tasks";
 import Debugging from "./pages/Debugging";
 import Progress from "./pages/Progress";
+import Settings from "./pages/Settings";
 import Login from "./pages/Login";
 import Register from "./pages/Register";
 import ForgotPassword from "./pages/ForgotPassword";
@@ -21,6 +24,7 @@ import "./App.css";
 
 function WorkspaceApp() {
   const { currentUser, logout } = useAuth();
+  const { profile } = useProfile();
   const {
     progress,
     progressLoading,
@@ -170,6 +174,8 @@ function WorkspaceApp() {
             onOpenLesson={handleOpenLesson}
           />
         );
+      case "Settings":
+        return <Settings onLogout={handleLogout} />;
       default:
         return null;
     }
@@ -203,7 +209,10 @@ function WorkspaceApp() {
           completedLessonsCount={progress.completedLessonIds.length}
           totalLessonsCount={totalLessons}
           onNavigate={setActivePage}
-          userEmail={currentUser && currentUser.email}
+          userEmail={profile.email || (currentUser && currentUser.email)}
+          displayName={profile.displayName}
+          photoUrl={profile.photoUrl}
+          onLogout={handleLogout}
         />
         {progressError && (
           <div className="feedback-banner error" role="alert">
@@ -220,23 +229,27 @@ function WorkspaceApp() {
 
 export function AppRoutes() {
   return (
-    <AuthProvider>
-      <ProgressProvider>
-        <Routes>
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
-          <Route path="/forgot-password" element={<ForgotPassword />} />
-          <Route
-            path="/*"
-            element={
-              <ProtectedRoute>
-                <WorkspaceApp />
-              </ProtectedRoute>
-            }
-          />
-        </Routes>
-      </ProgressProvider>
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <ProfileProvider>
+          <ProgressProvider>
+            <Routes>
+              <Route path="/login" element={<Login />} />
+              <Route path="/register" element={<Register />} />
+              <Route path="/forgot-password" element={<ForgotPassword />} />
+              <Route
+                path="/*"
+                element={
+                  <ProtectedRoute>
+                    <WorkspaceApp />
+                  </ProtectedRoute>
+                }
+              />
+            </Routes>
+          </ProgressProvider>
+        </ProfileProvider>
+      </AuthProvider>
+    </ThemeProvider>
   );
 }
 

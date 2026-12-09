@@ -1,5 +1,16 @@
 import React, { useState } from "react";
-import { Search, Bell, Sparkles } from "lucide-react";
+import {
+  Search,
+  Bell,
+  Sparkles,
+  Settings,
+  User,
+  LogOut,
+  Sun,
+  Moon
+} from "lucide-react";
+import UserAvatar from "./UserAvatar";
+import { useTheme } from "../context/ThemeContext";
 
 function Header({
   activePage,
@@ -9,10 +20,16 @@ function Header({
   completedLessonsCount,
   totalLessonsCount,
   onNavigate,
-  userEmail
+  userEmail,
+  displayName,
+  photoUrl,
+  onLogout
 }) {
   const [showTips, setShowTips] = useState(false);
-  const avatarInitial = userEmail ? userEmail.trim()[0].toUpperCase() : "S";
+  const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const { isDark, toggleTheme } = useTheme();
+
+  const resolvedName = displayName || "PyLearn Student";
 
   return (
     <header className="topbar">
@@ -33,13 +50,29 @@ function Header({
           />
         </div>
 
+        <button
+          type="button"
+          className={`icon-button ${activePage === "Settings" ? "active-icon" : ""}`}
+          aria-label="Open settings"
+          onClick={() => {
+            setShowTips(false);
+            setShowProfileMenu(false);
+            onNavigate("Settings");
+          }}
+        >
+          <Settings size={19} />
+        </button>
+
         <div className="notification-wrapper">
           <button
             type="button"
             className="icon-button"
             aria-label="Study reminders"
             aria-expanded={showTips}
-            onClick={() => setShowTips((prev) => !prev)}
+            onClick={() => {
+              setShowProfileMenu(false);
+              setShowTips((prev) => !prev);
+            }}
           >
             <Bell size={19} />
             {completedLessonsCount < totalLessonsCount && (
@@ -48,7 +81,11 @@ function Header({
           </button>
 
           {showTips && (
-            <div className="notification-popover" role="dialog" aria-label="Study status">
+            <div
+              className="notification-popover"
+              role="dialog"
+              aria-label="Study status"
+            >
               <div className="popover-header">
                 <Sparkles size={15} />
                 <strong>Study Status</strong>
@@ -70,8 +107,93 @@ function Header({
           )}
         </div>
 
-        <div className="avatar" title={userEmail || "Student Profile"}>
-          {avatarInitial}
+        <div className="profile-menu-wrapper">
+          <button
+            type="button"
+            className="avatar-button"
+            aria-label="Open profile menu"
+            aria-expanded={showProfileMenu}
+            title={userEmail || "Student Profile"}
+            onClick={() => {
+              setShowTips(false);
+              setShowProfileMenu((prev) => !prev);
+            }}
+          >
+            <UserAvatar
+              displayName={displayName}
+              email={userEmail}
+              photoUrl={photoUrl}
+            />
+          </button>
+
+          {showProfileMenu && (
+            <div
+              className="profile-popover"
+              role="dialog"
+              aria-label="Student profile menu"
+            >
+              <div className="profile-popover-header">
+                <UserAvatar
+                  displayName={displayName}
+                  email={userEmail}
+                  photoUrl={photoUrl}
+                />
+                <div className="profile-popover-meta">
+                  <strong>{resolvedName}</strong>
+                  <span>{userEmail || ""}</span>
+                </div>
+              </div>
+
+              <div className="profile-popover-actions">
+                <button
+                  type="button"
+                  className="profile-menu-item"
+                  onClick={() => {
+                    setShowProfileMenu(false);
+                    onNavigate("Settings");
+                  }}
+                >
+                  <User size={16} />
+                  <span>Profile</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="profile-menu-item"
+                  onClick={() => {
+                    setShowProfileMenu(false);
+                    onNavigate("Settings");
+                  }}
+                >
+                  <Settings size={16} />
+                  <span>Settings</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="profile-menu-item"
+                  onClick={toggleTheme}
+                >
+                  {isDark ? <Sun size={16} /> : <Moon size={16} />}
+                  <span>{isDark ? "Light Mode" : "Dark Mode"}</span>
+                </button>
+
+                {onLogout && (
+                  <button
+                    type="button"
+                    className="profile-menu-item danger"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      onLogout();
+                    }}
+                  >
+                    <LogOut size={16} />
+                    <span>Logout</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </header>

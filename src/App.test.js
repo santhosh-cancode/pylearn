@@ -1,7 +1,16 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from "@testing-library/react";
+
+jest.setTimeout(15000);
 import { MemoryRouter } from "react-router-dom";
 import * as firebaseAuth from "firebase/auth";
 import * as firestore from "firebase/firestore";
+import { auth as mockAuthObj } from "./firebase";
 import { AppRoutes } from "./App";
 import pythonTopics from "./data/pythonTopics";
 import { loadOrInitializeUserProgress } from "./services/progressService";
@@ -14,7 +23,7 @@ const mockFirestoreStore = new Map();
 
 jest.mock("./firebase", () => ({
   app: {},
-  auth: {},
+  auth: { currentUser: null },
   db: {},
   isFirebaseConfigured: true
 }));
@@ -26,12 +35,14 @@ jest.mock("firebase/auth", () => ({
   createUserWithEmailAndPassword: jest.fn(),
   signInWithEmailAndPassword: jest.fn(),
   sendPasswordResetEmail: jest.fn(),
+  updateProfile: jest.fn(),
   signOut: jest.fn()
 }));
 
 jest.mock("firebase/firestore", () => ({
   doc: jest.fn(),
   getDoc: jest.fn(),
+  setDoc: jest.fn(),
   serverTimestamp: jest.fn(),
   writeBatch: jest.fn()
 }));
@@ -56,15 +67,22 @@ function renderAtRoute(initialEntries = ["/"]) {
 
 beforeEach(() => {
   localStorage.clear();
+  document.documentElement.removeAttribute("data-theme");
   mockRegisteredUsers.clear();
   mockFirestoreStore.clear();
   nextUidCounter = 1;
 
   mockRegisteredUsers.set("student@example.com", {
     uid: "uid-default",
-    password: "secret123"
+    password: "secret123",
+    displayName: ""
   });
-  mockCurrentUser = { uid: "uid-default", email: "student@example.com" };
+  mockCurrentUser = {
+    uid: "uid-default",
+    email: "student@example.com",
+    displayName: ""
+  };
+  mockAuthObj.currentUser = mockCurrentUser;
   mockListener = null;
 
   firebaseAuth.setPersistence.mockResolvedValue();
@@ -83,8 +101,9 @@ beforeEach(() => {
         throw err;
       }
       const uid = `uid-${nextUidCounter++}`;
-      mockRegisteredUsers.set(email, { uid, password });
-      mockCurrentUser = { uid, email };
+      mockRegisteredUsers.set(email, { uid, password, displayName: "" });
+      mockCurrentUser = { uid, email, displayName: "" };
+      mockAuthObj.currentUser = mockCurrentUser;
       if (mockListener) mockListener(mockCurrentUser);
       return { user: mockCurrentUser };
     }
@@ -97,13 +116,26 @@ beforeEach(() => {
         err.code = "auth/invalid-credential";
         throw err;
       }
-      mockCurrentUser = { uid: record.uid, email };
+      mockCurrentUser = {
+        uid: record.uid,
+        email,
+        displayName: record.displayName || ""
+      };
+      mockAuthObj.currentUser = mockCurrentUser;
       if (mockListener) mockListener(mockCurrentUser);
       return { user: mockCurrentUser };
     }
   );
+  firebaseAuth.updateProfile.mockImplementation(async (user, updates) => {
+    if (user && updates && typeof updates.displayName === "string") {
+      user.displayName = updates.displayName;
+      const rec = mockRegisteredUsers.get(user.email);
+      if (rec) rec.displayName = updates.displayName;
+    }
+  });
   firebaseAuth.signOut.mockImplementation(async () => {
     mockCurrentUser = null;
+    mockAuthObj.currentUser = null;
     if (mockListener) mockListener(null);
   });
   firebaseAuth.sendPasswordResetEmail.mockImplementation(async (_auth, email) => {
@@ -125,6 +157,17 @@ beforeEach(() => {
       exists: () => Boolean(stored),
       data: () => (stored ? { ...stored } : undefined)
     };
+  });
+  firestore.setDoc.mockImplementation(async (docRef, data, options) => {
+    assertFirestoreAccess(docRef.path);
+    if (options && options.merge && mockFirestoreStore.has(docRef.path)) {
+      mockFirestoreStore.set(docRef.path, {
+        ...mockFirestoreStore.get(docRef.path),
+        ...data
+      });
+    } else {
+      mockFirestoreStore.set(docRef.path, { ...data });
+    }
   });
   firestore.writeBatch.mockImplementation(() => {
     const ops = [];
@@ -473,4 +516,87 @@ test("toggles mobile navigation menu open and closes on selection", async () => 
   fireEvent.click(screen.getByRole("button", { name: /python roadmap/i }));
   expect(menuBtn).toHaveAttribute("aria-expanded", "false");
   expect(screen.getByText(/python learning roadmap/i)).toBeInTheDocument();
+});
+
+test("manages independent student profiles, avatar uploads, theme persistence, and navbar logout", async () => {
+  mockRegisteredUsers.set("second@example.com", {
+    uid: "uid-second",
+    password: "second123",
+    displayName: ""
+  });
+
+  const { unmount } = renderAtRoute(["/"]);
+  await screen.findByText(/learn python\./i);
+
+  // Open navbar profile menu and navigate to Settings
+  fireEvent.click(screen.getByRole("button", { name: /open profile menu/i }));
+  const openedMenu = screen.getByRole("dialog", {
+    name: /student profile menu/i
+  });
+  expect(within(openedMenu).getByText("student@example.com")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^settings$/i }));
+  expect(screen.getByText(/profile & settings/i)).toBeInTheDocument();
+
+  // Student 1 updates display name and uploads a profile picture
+  fireEvent.change(screen.getByPlaceholderText(/enter your name/i), {
+    target: { value: "Aarav Sharma" }
+  });
+  fireEvent.click(screen.getByRole("button", { name: /save profile/i }));
+  expect(
+    await screen.findByText(/display name updated successfully/i)
+  ).toBeInTheDocument();
+
+  const fileInput = screen.getByLabelText(/upload profile picture/i);
+  const avatarFile = new File(["avatar-bytes"], "avatar.png", {
+    type: "image/png"
+  });
+  fireEvent.change(fileInput, { target: { files: [avatarFile] } });
+  expect(
+    await screen.findByText(/profile picture updated/i)
+  ).toBeInTheDocument();
+  expect(
+    screen.getAllByAltText(/aarav sharma avatar/i).length
+  ).toBeGreaterThanOrEqual(2);
+
+  // Switch theme to Dark Mode and verify localStorage persistence across reload
+  const themeSwitch = screen.getByRole("switch", { name: /toggle dark mode/i });
+  fireEvent.click(themeSwitch);
+  expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+  expect(localStorage.getItem("pystudy_theme")).toBe("dark");
+
+  unmount();
+  renderAtRoute(["/"]);
+  await screen.findByText(/learn python\./i);
+  expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+  expect(screen.getByAltText(/aarav sharma avatar/i)).toBeInTheDocument();
+
+  // Logout from navbar profile menu -> clears state & redirects to login
+  fireEvent.click(screen.getByRole("button", { name: /open profile menu/i }));
+  const profileDialog = screen.getByRole("dialog", {
+    name: /student profile menu/i
+  });
+  const menuLogoutBtn = Array.from(
+    profileDialog.querySelectorAll("button")
+  ).find((btn) => /logout/i.test(btn.textContent));
+  fireEvent.click(menuLogoutBtn);
+  expect(
+    await screen.findByText(/log in to your workspace/i)
+  ).toBeInTheDocument();
+
+  // Student 2 logs in -> sees independent blank profile (no Student 1 name or photo)
+  fireEvent.change(screen.getByPlaceholderText(/you@example\.com/i), {
+    target: { value: "second@example.com" }
+  });
+  fireEvent.change(screen.getByPlaceholderText(/enter your password/i), {
+    target: { value: "second123" }
+  });
+  fireEvent.click(screen.getByRole("button", { name: /log in/i }));
+  await screen.findByText(/learn python\./i);
+
+  expect(screen.queryByAltText(/aarav sharma avatar/i)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /open settings/i }));
+  expect(screen.getByPlaceholderText(/enter your name/i)).toHaveValue("");
+  expect(screen.getByLabelText(/student email address/i)).toHaveValue(
+    "second@example.com"
+  );
 });
