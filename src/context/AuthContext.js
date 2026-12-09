@@ -3,6 +3,7 @@ import {
   browserLocalPersistence,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
   signOut
@@ -22,9 +23,12 @@ export function mapAuthError(error) {
       return "An account with this email already exists. Please log in instead.";
     case "auth/invalid-email":
       return "Please enter a valid email address.";
+    case "auth/missing-email":
+      return "Please enter your registered email address.";
     case "auth/weak-password":
       return "Password is too weak. Please use at least 6 characters.";
     case "auth/user-not-found":
+      return "No account found with this email address.";
     case "auth/wrong-password":
     case "auth/invalid-credential":
       return "Invalid email or password. Please try again.";
@@ -91,7 +95,22 @@ export function AuthProvider({ children }) {
     }
   };
 
+  const resetPassword = async (email) => {
+    ensureConfigured();
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+    } catch (error) {
+      throw new Error(mapAuthError(error));
+    }
+  };
+
   const logout = async () => {
+    try {
+      localStorage.removeItem("pystudy_progress_v1");
+    } catch {
+      // Ignore storage access errors
+    }
+
     if (!auth) {
       setCurrentUser(null);
       return;
@@ -109,6 +128,7 @@ export function AuthProvider({ children }) {
     isFirebaseConfigured,
     register,
     login,
+    resetPassword,
     logout
   };
 

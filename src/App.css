@@ -2261,3 +2261,19 @@ textarea:focus-visible {
     font-size: 1.3rem;
   }
 }
+
+.auth-row-end {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -6px;
+}
+
+.auth-forgot-link {
+  font-size: 0.84rem;
+}
+
+.auth-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

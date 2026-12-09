@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { BrowserRouter, Route, Routes, useNavigate } from "react-router-dom";
+import { Code } from "lucide-react";
 import Sidebar from "./components/Sidebar";
 import Header from "./components/Header";
 import ProtectedRoute from "./components/ProtectedRoute";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { ProgressProvider, useProgress } from "./context/ProgressContext";
 import pythonTopics from "./data/pythonTopics";
 import Dashboard from "./pages/Dashboard";
 import Roadmap from "./pages/Roadmap";
@@ -14,126 +16,78 @@ import Debugging from "./pages/Debugging";
 import Progress from "./pages/Progress";
 import Login from "./pages/Login";
 import Register from "./pages/Register";
+import ForgotPassword from "./pages/ForgotPassword";
 import "./App.css";
-
-const STORAGE_KEY = "pystudy_progress_v1";
-
-const DEFAULT_PROGRESS = {
-  completedLessonIds: [],
-  quizResults: {},
-  completedTaskIds: [],
-  solvedDebugIds: []
-};
-
-function loadInitialProgress() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PROGRESS;
-    const parsed = JSON.parse(raw);
-    return {
-      completedLessonIds: Array.isArray(parsed.completedLessonIds)
-        ? parsed.completedLessonIds
-        : [],
-      quizResults:
-        parsed.quizResults && typeof parsed.quizResults === "object"
-          ? parsed.quizResults
-          : {},
-      completedTaskIds: Array.isArray(parsed.completedTaskIds)
-        ? parsed.completedTaskIds
-        : [],
-      solvedDebugIds: Array.isArray(parsed.solvedDebugIds)
-        ? parsed.solvedDebugIds
-        : []
-    };
-  } catch {
-    return DEFAULT_PROGRESS;
-  }
-}
 
 function WorkspaceApp() {
   const { currentUser, logout } = useAuth();
+  const {
+    progress,
+    progressLoading,
+    progressError,
+    toggleLessonComplete,
+    recordLastVisitedLesson,
+    saveQuizResult,
+    markTaskSolved,
+    markDebugSolved,
+    resetProgress
+  } = useProgress();
   const navigate = useNavigate();
+
   const [activePage, setActivePage] = useState("Dashboard");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedTopicId, setSelectedTopicId] = useState(pythonTopics[0].id);
   const [selectedLessonId, setSelectedLessonId] = useState(
     pythonTopics[0].lessons[0].id
   );
-  const [progress, setProgress] = useState(loadInitialProgress);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
-    } catch {
-      // Ignore storage quota errors in restricted environments
+    if (progress.lastVisitedLesson) {
+      setSelectedTopicId(progress.lastVisitedLesson.topicId);
+      setSelectedLessonId(progress.lastVisitedLesson.lessonId);
+    } else {
+      setSelectedTopicId(pythonTopics[0].id);
+      setSelectedLessonId(pythonTopics[0].lessons[0].id);
     }
-  }, [progress]);
+  }, [currentUser, progress.lastVisitedLesson]);
+
+  if (progressLoading) {
+    return (
+      <div className="auth-shell">
+        <div className="auth-loading-card" role="status" aria-live="polite">
+          <div className="brand-badge">
+            <Code size={20} />
+          </div>
+          <p>Loading your PyStudy progress...</p>
+        </div>
+      </div>
+    );
+  }
 
   const totalLessons = pythonTopics.reduce(
     (sum, topic) => sum + topic.lessons.length,
     0
   );
-  const overallProgress =
-    totalLessons > 0
-      ? Math.round((progress.completedLessonIds.length / totalLessons) * 100)
-      : 0;
+  const overallProgress = progress.lessonProgressPercentage;
 
   const handleOpenTopic = (topicId) => {
     const topic = pythonTopics.find((t) => t.id === topicId) || pythonTopics[0];
     setSelectedTopicId(topic.id);
     setSelectedLessonId(topic.lessons[0].id);
+    recordLastVisitedLesson(topic.id, topic.lessons[0].id);
     setActivePage("Lessons");
   };
 
   const handleOpenLesson = (topicId, lessonId) => {
     setSelectedTopicId(topicId);
     setSelectedLessonId(lessonId);
+    recordLastVisitedLesson(topicId, lessonId);
     setActivePage("Lessons");
-  };
-
-  const handleToggleLessonComplete = (lessonId) => {
-    setProgress((prev) => {
-      const exists = prev.completedLessonIds.includes(lessonId);
-      const completedLessonIds = exists
-        ? prev.completedLessonIds.filter((id) => id !== lessonId)
-        : [...prev.completedLessonIds, lessonId];
-      return { ...prev, completedLessonIds };
-    });
-  };
-
-  const handleSaveQuizResult = (topicId, score, total) => {
-    setProgress((prev) => ({
-      ...prev,
-      quizResults: {
-        ...prev.quizResults,
-        [topicId]: { score, total }
-      }
-    }));
-  };
-
-  const handleMarkTaskSolved = (taskId) => {
-    setProgress((prev) =>
-      prev.completedTaskIds.includes(taskId)
-        ? prev
-        : { ...prev, completedTaskIds: [...prev.completedTaskIds, taskId] }
-    );
-  };
-
-  const handleMarkDebugSolved = (debugId) => {
-    setProgress((prev) =>
-      prev.solvedDebugIds.includes(debugId)
-        ? prev
-        : { ...prev, solvedDebugIds: [...prev.solvedDebugIds, debugId] }
-    );
   };
 
   const handleStartModuleQuiz = (topicId) => {
     setSelectedTopicId(topicId);
     setActivePage("Quiz");
-  };
-
-  const handleResetProgress = () => {
-    setProgress(DEFAULT_PROGRESS);
   };
 
   const renderPage = () => {
@@ -171,9 +125,10 @@ function WorkspaceApp() {
             onSelectLesson={(topicId, lessonId) => {
               setSelectedTopicId(topicId);
               setSelectedLessonId(lessonId);
+              recordLastVisitedLesson(topicId, lessonId);
             }}
             completedLessonIds={progress.completedLessonIds}
-            onToggleLessonComplete={handleToggleLessonComplete}
+            onToggleLessonComplete={toggleLessonComplete}
             searchQuery={searchQuery}
             onStartModuleQuiz={handleStartModuleQuiz}
           />
@@ -184,7 +139,7 @@ function WorkspaceApp() {
             topics={pythonTopics}
             selectedTopicId={selectedTopicId}
             quizResults={progress.quizResults}
-            onSaveQuizResult={handleSaveQuizResult}
+            onSaveQuizResult={saveQuizResult}
           />
         );
       case "Tasks":
@@ -192,7 +147,7 @@ function WorkspaceApp() {
           <Tasks
             topics={pythonTopics}
             completedTaskIds={progress.completedTaskIds}
-            onMarkTaskSolved={handleMarkTaskSolved}
+            onMarkTaskSolved={markTaskSolved}
           />
         );
       case "Debugging":
@@ -200,7 +155,7 @@ function WorkspaceApp() {
           <Debugging
             topics={pythonTopics}
             solvedDebugIds={progress.solvedDebugIds}
-            onMarkDebugSolved={handleMarkDebugSolved}
+            onMarkDebugSolved={markDebugSolved}
           />
         );
       case "Progress":
@@ -211,7 +166,7 @@ function WorkspaceApp() {
             quizResults={progress.quizResults}
             completedTaskIds={progress.completedTaskIds}
             solvedDebugIds={progress.solvedDebugIds}
-            onResetProgress={handleResetProgress}
+            onResetProgress={resetProgress}
             onOpenLesson={handleOpenLesson}
           />
         );
@@ -250,6 +205,11 @@ function WorkspaceApp() {
           onNavigate={setActivePage}
           userEmail={currentUser && currentUser.email}
         />
+        {progressError && (
+          <div className="feedback-banner error" role="alert">
+            {progressError}
+          </div>
+        )}
         <div className="page-transition" key={activePage}>
           {renderPage()}
         </div>
@@ -261,18 +221,21 @@ function WorkspaceApp() {
 export function AppRoutes() {
   return (
     <AuthProvider>
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
-        <Route
-          path="/*"
-          element={
-            <ProtectedRoute>
-              <WorkspaceApp />
-            </ProtectedRoute>
-          }
-        />
-      </Routes>
+      <ProgressProvider>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route path="/register" element={<Register />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route
+            path="/*"
+            element={
+              <ProtectedRoute>
+                <WorkspaceApp />
+              </ProtectedRoute>
+            }
+          />
+        </Routes>
+      </ProgressProvider>
     </AuthProvider>
   );
 }

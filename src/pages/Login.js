@@ -101,6 +101,12 @@ function Login() {
             </div>
           </label>
 
+          <div className="auth-row-end">
+            <Link to="/forgot-password" className="auth-link auth-forgot-link">
+              Forgot Password?
+            </Link>
+          </div>
+
           <button
             type="submit"
             className="primary-cta auth-submit"

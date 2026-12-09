@@ -1,16 +1,21 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import * as firebaseAuth from "firebase/auth";
+import * as firestore from "firebase/firestore";
 import { AppRoutes } from "./App";
 import pythonTopics from "./data/pythonTopics";
+import { loadOrInitializeUserProgress } from "./services/progressService";
 
 let mockCurrentUser = null;
 let mockListener = null;
+let nextUidCounter = 1;
 const mockRegisteredUsers = new Map();
+const mockFirestoreStore = new Map();
 
 jest.mock("./firebase", () => ({
   app: {},
   auth: {},
+  db: {},
   isFirebaseConfigured: true
 }));
 
@@ -20,8 +25,26 @@ jest.mock("firebase/auth", () => ({
   onAuthStateChanged: jest.fn(),
   createUserWithEmailAndPassword: jest.fn(),
   signInWithEmailAndPassword: jest.fn(),
+  sendPasswordResetEmail: jest.fn(),
   signOut: jest.fn()
 }));
+
+jest.mock("firebase/firestore", () => ({
+  doc: jest.fn(),
+  getDoc: jest.fn(),
+  serverTimestamp: jest.fn(),
+  writeBatch: jest.fn()
+}));
+
+function assertFirestoreAccess(path) {
+  const parts = path.split("/");
+  const uid = parts[1];
+  if (!mockCurrentUser || mockCurrentUser.uid !== uid) {
+    const err = new Error("Missing or insufficient permissions.");
+    err.code = "permission-denied";
+    throw err;
+  }
+}
 
 function renderAtRoute(initialEntries = ["/"]) {
   return render(
@@ -34,8 +57,14 @@ function renderAtRoute(initialEntries = ["/"]) {
 beforeEach(() => {
   localStorage.clear();
   mockRegisteredUsers.clear();
-  mockRegisteredUsers.set("student@example.com", "secret123");
-  mockCurrentUser = { uid: "user-1", email: "student@example.com" };
+  mockFirestoreStore.clear();
+  nextUidCounter = 1;
+
+  mockRegisteredUsers.set("student@example.com", {
+    uid: "uid-default",
+    password: "secret123"
+  });
+  mockCurrentUser = { uid: "uid-default", email: "student@example.com" };
   mockListener = null;
 
   firebaseAuth.setPersistence.mockResolvedValue();
@@ -53,23 +82,22 @@ beforeEach(() => {
         err.code = "auth/email-already-in-use";
         throw err;
       }
-      mockRegisteredUsers.set(email, password);
-      mockCurrentUser = { uid: "user-1", email };
+      const uid = `uid-${nextUidCounter++}`;
+      mockRegisteredUsers.set(email, { uid, password });
+      mockCurrentUser = { uid, email };
       if (mockListener) mockListener(mockCurrentUser);
       return { user: mockCurrentUser };
     }
   );
   firebaseAuth.signInWithEmailAndPassword.mockImplementation(
     async (_auth, email, password) => {
-      if (
-        !mockRegisteredUsers.has(email) ||
-        mockRegisteredUsers.get(email) !== password
-      ) {
+      const record = mockRegisteredUsers.get(email);
+      if (!record || record.password !== password) {
         const err = new Error("Invalid credential");
         err.code = "auth/invalid-credential";
         throw err;
       }
-      mockCurrentUser = { uid: "user-1", email };
+      mockCurrentUser = { uid: record.uid, email };
       if (mockListener) mockListener(mockCurrentUser);
       return { user: mockCurrentUser };
     }
@@ -78,6 +106,162 @@ beforeEach(() => {
     mockCurrentUser = null;
     if (mockListener) mockListener(null);
   });
+  firebaseAuth.sendPasswordResetEmail.mockImplementation(async (_auth, email) => {
+    if (!mockRegisteredUsers.has(email)) {
+      const err = new Error("User not found");
+      err.code = "auth/user-not-found";
+      throw err;
+    }
+  });
+
+  firestore.serverTimestamp.mockImplementation(() => "MOCK_SERVER_TIMESTAMP");
+  firestore.doc.mockImplementation((_db, ...segments) => ({
+    path: segments.join("/")
+  }));
+  firestore.getDoc.mockImplementation(async (docRef) => {
+    assertFirestoreAccess(docRef.path);
+    const stored = mockFirestoreStore.get(docRef.path);
+    return {
+      exists: () => Boolean(stored),
+      data: () => (stored ? { ...stored } : undefined)
+    };
+  });
+  firestore.writeBatch.mockImplementation(() => {
+    const ops = [];
+    return {
+      set: (docRef, data, options) => {
+        ops.push({ docRef, data, options });
+      },
+      commit: async () => {
+        ops.forEach(({ docRef, data, options }) => {
+          assertFirestoreAccess(docRef.path);
+          if (options && options.merge && mockFirestoreStore.has(docRef.path)) {
+            mockFirestoreStore.set(docRef.path, {
+              ...mockFirestoreStore.get(docRef.path),
+              ...data
+            });
+          } else {
+            mockFirestoreStore.set(docRef.path, { ...data });
+          }
+        });
+      }
+    };
+  });
+});
+
+test("isolates Firestore progress across multiple student accounts, persists on refresh, and blocks cross-user access", async () => {
+  mockCurrentUser = null;
+  const { unmount } = renderAtRoute(["/register"]);
+
+  // 1. Student A registers -> starts with zero progress
+  fireEvent.change(screen.getByPlaceholderText(/you@example\.com/i), {
+    target: { value: "alice@example.com" }
+  });
+  fireEvent.change(screen.getByPlaceholderText(/at least 6 characters/i), {
+    target: { value: "alice123" }
+  });
+  fireEvent.change(screen.getByPlaceholderText(/re-enter your password/i), {
+    target: { value: "alice123" }
+  });
+  fireEvent.click(screen.getByRole("button", { name: /create account/i }));
+
+  expect(await screen.findByText(/learn python\./i)).toBeInTheDocument();
+  expect(screen.getByText(/^0 \/ 12$/i)).toBeInTheDocument();
+
+  const aliceUid = mockRegisteredUsers.get("alice@example.com").uid;
+  expect(
+    mockFirestoreStore.has(`users/${aliceUid}/progress/summary`)
+  ).toBe(true);
+
+  // 2. Student A completes lesson 1 in Module 1
+  fireEvent.click(screen.getByRole("button", { name: /start learning/i }));
+  fireEvent.click(screen.getByRole("button", { name: /mark as complete/i }));
+  expect(screen.getByRole("button", { name: /completed/i })).toBeInTheDocument();
+  await waitFor(() => {
+    expect(
+      mockFirestoreStore.get(`users/${aliceUid}/progress/lessons`)
+        .completedLessonIds
+    ).toEqual(["print-hello"]);
+  });
+
+  // 3. Student A logs out
+  fireEvent.click(screen.getByRole("button", { name: /logout/i }));
+  expect(
+    await screen.findByText(/log in to your workspace/i)
+  ).toBeInTheDocument();
+
+  // 4 & 5. Student B registers and sees zero progress (never Alice's progress)
+  fireEvent.click(screen.getByRole("link", { name: /create an account/i }));
+  fireEvent.change(screen.getByPlaceholderText(/you@example\.com/i), {
+    target: { value: "bob@example.com" }
+  });
+  fireEvent.change(screen.getByPlaceholderText(/at least 6 characters/i), {
+    target: { value: "bob12345" }
+  });
+  fireEvent.change(screen.getByPlaceholderText(/re-enter your password/i), {
+    target: { value: "bob12345" }
+  });
+  fireEvent.click(screen.getByRole("button", { name: /create account/i }));
+
+  expect(await screen.findByText(/learn python\./i)).toBeInTheDocument();
+  expect(screen.getByText(/^0 \/ 12$/i)).toBeInTheDocument();
+
+  const bobUid = mockRegisteredUsers.get("bob@example.com").uid;
+
+  // 10. Student B cannot access Student A's Firestore documents
+  await expect(
+    loadOrInitializeUserProgress(aliceUid, "alice@example.com")
+  ).rejects.toThrow(/insufficient permissions/i);
+
+  // 6. Student B completes a different lesson (Module 2 lesson 1)
+  fireEvent.click(screen.getByRole("button", { name: /start learning/i }));
+  fireEvent.click(
+    screen.getByRole("button", { name: /saving values in variables/i })
+  );
+  fireEvent.click(screen.getByRole("button", { name: /mark as complete/i }));
+  await waitFor(() => {
+    expect(
+      mockFirestoreStore.get(`users/${bobUid}/progress/lessons`)
+        .completedLessonIds
+    ).toEqual(["vars-boxes"]);
+  });
+
+  // 7. Student A logs back in and sees only Student A's original progress
+  fireEvent.click(screen.getByRole("button", { name: /logout/i }));
+  expect(
+    await screen.findByText(/log in to your workspace/i)
+  ).toBeInTheDocument();
+  fireEvent.change(screen.getByPlaceholderText(/you@example\.com/i), {
+    target: { value: "alice@example.com" }
+  });
+  fireEvent.change(screen.getByPlaceholderText(/enter your password/i), {
+    target: { value: "alice123" }
+  });
+  fireEvent.click(screen.getByRole("button", { name: /log in/i }));
+  expect(await screen.findByText(/learn python\./i)).toBeInTheDocument();
+  expect(screen.getByText(/^1 \/ 12$/i)).toBeInTheDocument();
+
+  // 9. Simulated browser refresh preserves Student A's progress
+  unmount();
+  renderAtRoute(["/"]);
+  expect(await screen.findByText(/learn python\./i)).toBeInTheDocument();
+  expect(screen.getByText(/^1 \/ 12$/i)).toBeInTheDocument();
+
+  // 8. Student B logs back in and sees only Student B's own lesson
+  fireEvent.click(screen.getByRole("button", { name: /logout/i }));
+  expect(
+    await screen.findByText(/log in to your workspace/i)
+  ).toBeInTheDocument();
+  fireEvent.change(screen.getByPlaceholderText(/you@example\.com/i), {
+    target: { value: "bob@example.com" }
+  });
+  fireEvent.change(screen.getByPlaceholderText(/enter your password/i), {
+    target: { value: "bob12345" }
+  });
+  fireEvent.click(screen.getByRole("button", { name: /log in/i }));
+  expect(await screen.findByText(/learn python\./i)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^progress$/i }));
+  expect(screen.getByText(/lessons 1\/2/i)).toBeInTheDocument();
 });
 
 test("redirects unauthenticated user from protected routes to login page", () => {
@@ -86,11 +270,10 @@ test("redirects unauthenticated user from protected routes to login page", () =>
   expect(screen.getByText(/log in to your workspace/i)).toBeInTheDocument();
 });
 
-test("validates registration, prevents duplicate email, and creates account", async () => {
+test("validates registration, prevents duplicate email, and handles login errors", async () => {
   mockCurrentUser = null;
   renderAtRoute(["/register"]);
 
-  // Invalid email
   fireEvent.change(screen.getByPlaceholderText(/you@example\.com/i), {
     target: { value: "bad-email" }
   });
@@ -99,7 +282,6 @@ test("validates registration, prevents duplicate email, and creates account", as
     screen.getByText(/please enter a valid email address/i)
   ).toBeInTheDocument();
 
-  // Mismatched passwords
   fireEvent.change(screen.getByPlaceholderText(/you@example\.com/i), {
     target: { value: "student@example.com" }
   });
@@ -112,7 +294,6 @@ test("validates registration, prevents duplicate email, and creates account", as
   fireEvent.click(screen.getByRole("button", { name: /create account/i }));
   expect(screen.getByText(/passwords do not match/i)).toBeInTheDocument();
 
-  // Duplicate email error from Firebase
   fireEvent.change(screen.getByPlaceholderText(/re-enter your password/i), {
     target: { value: "secret123" }
   });
@@ -123,21 +304,7 @@ test("validates registration, prevents duplicate email, and creates account", as
     ).toBeInTheDocument();
   });
 
-  // Successful registration redirects to dashboard
-  fireEvent.change(screen.getByPlaceholderText(/you@example\.com/i), {
-    target: { value: "newlearner@example.com" }
-  });
-  fireEvent.click(screen.getByRole("button", { name: /create account/i }));
-  await waitFor(() => {
-    expect(screen.getByText(/learn python\./i)).toBeInTheDocument();
-  });
-});
-
-test("handles login errors, authenticates user, persists session across refresh, and logs out", async () => {
-  mockCurrentUser = null;
-  const { unmount } = renderAtRoute(["/login"]);
-
-  // Wrong password shows Firebase error
+  fireEvent.click(screen.getByRole("link", { name: /log in/i }));
   fireEvent.change(screen.getByPlaceholderText(/you@example\.com/i), {
     target: { value: "student@example.com" }
   });
@@ -150,26 +317,53 @@ test("handles login errors, authenticates user, persists session across refresh,
       screen.getByText(/invalid email or password/i)
     ).toBeInTheDocument();
   });
+});
 
-  // Valid login enters dashboard
-  fireEvent.change(screen.getByPlaceholderText(/enter your password/i), {
-    target: { value: "secret123" }
+test("sends password reset email, handles invalid/Firebase errors, and returns to login", async () => {
+  mockCurrentUser = null;
+  renderAtRoute(["/login"]);
+
+  fireEvent.click(screen.getByRole("link", { name: /forgot password\?/i }));
+  expect(screen.getByText(/reset your password/i)).toBeInTheDocument();
+
+  // Invalid email format
+  fireEvent.change(screen.getByPlaceholderText(/you@example\.com/i), {
+    target: { value: "not-an-email" }
   });
-  fireEvent.click(screen.getByRole("button", { name: /log in/i }));
+  fireEvent.click(screen.getByRole("button", { name: /send reset link/i }));
+  expect(
+    screen.getByText(/please enter a valid email address/i)
+  ).toBeInTheDocument();
+
+  // Unregistered email triggers Firebase error
+  fireEvent.change(screen.getByPlaceholderText(/you@example\.com/i), {
+    target: { value: "unknown@example.com" }
+  });
+  fireEvent.click(screen.getByRole("button", { name: /send reset link/i }));
   await waitFor(() => {
-    expect(screen.getByText(/learn python\./i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/no account found with this email address/i)
+    ).toBeInTheDocument();
   });
 
-  // Simulated page refresh stays logged in
-  unmount();
-  renderAtRoute(["/"]);
-  expect(screen.getByText(/learn python\./i)).toBeInTheDocument();
-
-  // Logout redirects to login
-  fireEvent.click(screen.getByRole("button", { name: /logout/i }));
+  // Registered email sends reset email and shows success message
+  fireEvent.change(screen.getByPlaceholderText(/you@example\.com/i), {
+    target: { value: "student@example.com" }
+  });
+  fireEvent.click(screen.getByRole("button", { name: /send reset link/i }));
   await waitFor(() => {
-    expect(screen.getByText(/log in to your workspace/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/password reset email sent!/i)
+    ).toBeInTheDocument();
   });
+  expect(firebaseAuth.sendPasswordResetEmail).toHaveBeenCalledWith(
+    expect.anything(),
+    "student@example.com"
+  );
+
+  // Return to login page
+  fireEvent.click(screen.getByRole("link", { name: /back to login/i }));
+  expect(screen.getByText(/log in to your workspace/i)).toBeInTheDocument();
 });
 
 test("every basic Python topic has 10 quiz questions, 10 tasks, and 10 debugging challenges", () => {
@@ -181,9 +375,9 @@ test("every basic Python topic has 10 quiz questions, 10 tasks, and 10 debugging
   });
 });
 
-test("renders dashboard with basic modules and search filtering", () => {
+test("renders dashboard with basic modules and search filtering", async () => {
   renderAtRoute(["/"]);
-  expect(screen.getByText(/learn python\./i)).toBeInTheDocument();
+  expect(await screen.findByText(/learn python\./i)).toBeInTheDocument();
   expect(screen.getByText(/1\. print & basic output/i)).toBeInTheDocument();
 
   const searchInput = screen.getByLabelText(/search topics and lessons/i);
@@ -196,8 +390,9 @@ test("renders dashboard with basic modules and search filtering", () => {
   ).not.toBeInTheDocument();
 });
 
-test("opens a basic lesson, shows easy notes, runs code example, and marks complete", () => {
+test("opens a basic lesson, shows easy notes, runs code example, and marks complete", async () => {
   renderAtRoute(["/"]);
+  await screen.findByText(/learn python\./i);
   fireEvent.click(screen.getByRole("button", { name: /start learning/i }));
 
   expect(screen.getByText(/easy notes/i)).toBeInTheDocument();
@@ -208,8 +403,9 @@ test("opens a basic lesson, shows easy notes, runs code example, and marks compl
   expect(screen.getByRole("button", { name: /completed/i })).toBeInTheDocument();
 });
 
-test("completes 10-question quiz, checks tasks (10 per topic), solves debugging (10 per topic), and tracks progress", () => {
+test("completes 10-question quiz, checks tasks (10 per topic), solves debugging (10 per topic), and tracks progress", async () => {
   renderAtRoute(["/"]);
+  await screen.findByText(/learn python\./i);
 
   // Complete all 10 questions in Module 1 Quiz
   fireEvent.click(screen.getByRole("button", { name: /^quiz$/i }));
@@ -260,11 +456,12 @@ test("completes 10-question quiz, checks tasks (10 per topic), solves debugging 
   fireEvent.click(screen.getByRole("button", { name: /^progress$/i }));
   expect(screen.getByText(/overall course mastery/i)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /reset progress/i }));
-  expect(screen.getByText(/0% complete/i)).toBeInTheDocument();
+  expect(await screen.findByText(/0% complete/i)).toBeInTheDocument();
 });
 
-test("toggles mobile navigation menu open and closes on selection", () => {
+test("toggles mobile navigation menu open and closes on selection", async () => {
   renderAtRoute(["/"]);
+  await screen.findByText(/learn python\./i);
   const menuBtn = screen.getByRole("button", {
     name: /toggle navigation menu/i
   });

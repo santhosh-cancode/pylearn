@@ -1,7 +1,6 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
-// Future Firestore integration:
-// import { getFirestore } from "firebase/firestore";
+import { getFirestore } from "firebase/firestore";
 
 const firebaseConfig = {
   apiKey: process.env.REACT_APP_FIREBASE_API_KEY,
@@ -21,13 +20,12 @@ export const isFirebaseConfigured = Boolean(
 
 let app = null;
 let auth = null;
+let db = null;
 
 if (isFirebaseConfigured) {
   app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
   auth = getAuth(app);
+  db = getFirestore(app);
 }
 
-// Ready for future Cloud Firestore integration:
-// export const db = app ? getFirestore(app) : null;
-
-export { app, auth };
+export { app, auth, db };
